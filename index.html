@@ -115,16 +115,28 @@ function detect(canvas,minShare){
   cv.Canny(gray,edge,40,120);
   cv.dilate(edge,edge,k);
   cv.findContours(edge,list,h,cv.RETR_LIST,cv.CHAIN_APPROX_SIMPLE);
-  let best=null,area=canvas.width*canvas.height*minShare;
+  let best=null,area=canvas.width*canvas.height*minShare,box=null,boxArea=area;
   for(let i=0;i<list.size();i++){
-    const c=list.get(i),a=new cv.Mat();
+    const c=list.get(i),a=new cv.Mat(),r=cv.boundingRect(c);
+    if(r.width*r.height>boxArea&&r.width*r.height<canvas.width*canvas.height*.98){boxArea=r.width*r.height;box=[[r.x,r.y],[r.x+r.width,r.y],[r.x+r.width,r.y+r.height],[r.x,r.y+r.height]]}
     cv.approxPolyDP(c,a,.02*cv.arcLength(c,true),true);
     const s=Math.abs(cv.contourArea(a));
-    if(a.rows===4&&s>area&&cv.isContourConvex(a)){area=s;best=order([0,1,2,3].map(j=>[a.data32S[j*2],a.data32S[j*2+1]]))}
+    if(a.rows===4&&s>area&&cv.isContourConvex(a)){
+      const q=order([0,1,2,3].map(j=>[a.data32S[j*2],a.data32S[j*2+1]]));
+      if(squareish(q)){area=s;best=q}
+    }
     c.delete();a.delete();
   }
   [src,gray,edge,list,h,k].forEach(m=>m.delete());
-  return best;
+  return best||(minShare<.2?box:null);
+}
+// every corner within 12 degrees of a right angle
+function squareish(p){
+  return p.every((b,i)=>{
+    const a=p[(i+3)%4],c=p[(i+1)%4];
+    const cos=((a[0]-b[0])*(c[0]-b[0])+(a[1]-b[1])*(c[1]-b[1]))/(dist(a,b)*dist(c,b));
+    return Math.abs(cos)<.21;
+  });
 }
 // top-left, top-right, bottom-right, bottom-left
 function order(p){
@@ -180,10 +192,32 @@ function paint(){
   x.drawImage(docs[editing.i].src,0,0);
   x.strokeStyle='#ffb000';x.lineWidth=r/4;x.beginPath();p.forEach(q=>x.lineTo(...q));x.closePath();x.stroke();
   p.forEach(q=>{x.beginPath();x.arc(...q,r,0,7);x.stroke()});
+  x.lineWidth=r*.8;x.lineCap='round';
+  p.forEach((a,i)=>{
+    const b=p[(i+1)%4],m=mid(a,b),l=dist(a,b)||1,dx=(b[0]-a[0])/l*r*1.5,dy=(b[1]-a[1])/l*r*1.5;
+    x.beginPath();x.moveTo(m[0]-dx,m[1]-dy);x.lineTo(m[0]+dx,m[1]+dy);x.stroke();
+  });
 }
 const at=e=>{const b=cvs.getBoundingClientRect();return [(e.clientX-b.left)*cvs.width/b.width,(e.clientY-b.top)*cvs.height/b.height]};
-cvs.onpointerdown=e=>{const q=at(e),ds=editing.pts.map(p=>dist(p,q));drag=ds.indexOf(Math.min(...ds));cvs.setPointerCapture(e.pointerId)};
-cvs.onpointermove=e=>{if(drag<0)return;const [x,y]=at(e);editing.pts[drag]=[Math.max(0,Math.min(cvs.width,x)),Math.max(0,Math.min(cvs.height,y))];paint()};
+const mid=(a,b)=>[(a[0]+b[0])/2,(a[1]+b[1])/2];
+let from=null,start=null;
+// handles 0-3 are corners, 4-7 are the edge bars
+cvs.onpointerdown=e=>{
+  const p=editing.pts;from=at(e);start=p.map(q=>[...q]);
+  const all=[...p,...p.map((q,i)=>mid(q,p[(i+1)%4]))].map(h=>dist(h,from));
+  drag=all.indexOf(Math.min(...all));cvs.setPointerCapture(e.pointerId);
+};
+cvs.onpointermove=e=>{
+  if(drag<0)return;
+  const q=at(e);let dx=q[0]-from[0],dy=q[1]-from[1],move=[drag];
+  if(drag>3){
+    const i=drag-4,j=(i+1)%4,l=dist(start[i],start[j])||1;
+    const nx=-(start[j][1]-start[i][1])/l,ny=(start[j][0]-start[i][0])/l,d=dx*nx+dy*ny;
+    dx=nx*d;dy=ny*d;move=[i,j];
+  }
+  move.forEach(i=>editing.pts[i]=[Math.max(0,Math.min(cvs.width,start[i][0]+dx)),Math.max(0,Math.min(cvs.height,start[i][1]+dy))]);
+  paint();
+};
 cvs.onpointerup=cvs.onpointercancel=()=>drag=-1;
 $('#done').onclick=()=>{docs[editing.i].pts=editing.pts;$('#editor').hidden=true;render(editing.i)};
 
