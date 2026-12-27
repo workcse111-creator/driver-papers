@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Driver papers</title>
+<style>
+:root{color-scheme:light}
+*{box-sizing:border-box}
+body{margin:0;background:#dfe6ee;color:#14233a;font:18px/1.4 system-ui,sans-serif}
+main{max-width:640px;margin:auto;padding:16px}
+h1{font-size:26px;margin:4px 0 12px}
+#slots{display:grid;grid-template-columns:1fr 1fr;gap:12px;background:#fff;padding:12px}
+.slot{display:flex;flex-direction:column;gap:6px}
+.slot:last-child{grid-column:1/-1}
+.pick{border:2px dashed #52709a;min-height:110px;display:flex;align-items:center;justify-content:center;text-align:center;cursor:pointer;padding:4px;font-weight:600}
+.pick img{max-width:100%;max-height:220px}
+.slot input{position:absolute;opacity:0;width:1px;height:1px}
+.slot input:focus+.pick{outline:3px solid #e08a00}
+button{font:600 18px system-ui,sans-serif;padding:14px;border:2px solid #14233a;border-radius:8px;background:#fff;color:#14233a}
+button.main{background:#14233a;color:#fff}
+.row{display:flex;gap:8px}.row button{flex:1;padding:8px}
+.acts{display:grid;gap:8px;margin-top:14px}
+.msg{font-size:15px;color:#9a3b00;margin:0}
+#editor{position:fixed;inset:0;background:#14233a;display:flex;flex-direction:column;gap:8px;padding:12px;align-items:center;justify-content:center}
+#editor[hidden]{display:none}
+#editor canvas{max-width:100%;max-height:80vh;touch-action:none}
+#print{display:none}
+@page{size:A4;margin:0}
+@media print{
+body{background:#fff;margin:0}
+main,#editor{display:none!important}
+#print{display:block}
+.sheet{position:relative;width:210mm;height:296mm;overflow:hidden;break-after:page}
+.sheet:last-child{break-after:auto}
+.sheet img{position:absolute}
+}
+</style>
+</head>
+<body>
+<main>
+<h1>Driver papers</h1>
+<div id="slots"></div>
+<div class="acts">
+<button class="main" id="printBtn">Print</button>
+<button id="pdfBtn">Download PDF</button>
+<button id="nextBtn">Next driver</button>
+</div>
+<p>When printing: <b>both sides</b>, flip on <b>long edge</b>, scale <b>100% / Actual size</b>.</p>
+<p class="msg" id="status">Loading auto-crop…</p>
+</main>
+<div id="editor" hidden><canvas></canvas><button id="done">Use these corners</button></div>
+<div id="print"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script>
+const NAMES=['Licence front','Licence back','RC front','Declaration'];
+let docs=[null,null,null,null], gen=0, cvReady=false, editing=null, drag=-1;
+const $=s=>document.querySelector(s), isCard=i=>i<3;
+
+function loadScript(src){return new Promise((ok,no)=>{const s=document.createElement('script');s.src=src;s.onload=ok;s.onerror=no;document.head.append(s)})}
+loadScript('https://cdn.jsdelivr.net/npm/@techstark/opencv-js@4.10.0-release.1/dist/opencv.js').then(()=>{
+  const ready=()=>{cvReady=true;$('#status').textContent=''};
+  if(window.cv instanceof Promise) window.cv.then(m=>{window.cv=m;ready()});
+  else if(window.cv.Mat) ready();
+  else window.cv.onRuntimeInitialized=ready;
+}).catch(()=>$('#status').textContent='Auto-crop did not load. Check the internet and reload, or set corners by hand.');
+
+NAMES.forEach((n,i)=>{
+  const d=document.createElement('div');d.className='slot';
+  d.innerHTML=`<input type="file" id="f${i}" accept="image/*,.heic,.heif"><label class="pick" for="f${i}">Add ${n}</label><p class="msg"></p><div class="row" hidden><button>Fix corners</button><button>Rotate</button></div>`;
+  $('#slots').append(d);
+  d.querySelector('input').onchange=e=>{const f=e.target.files[0];e.target.value='';if(f)add(i,f)};
+  const [fix,rot]=d.querySelectorAll('button');
+  fix.onclick=()=>openEditor(i);
+  rot.onclick=()=>{const p=docs[i].pts;p.unshift(p.pop());render(i)};
+});
+const slot=i=>$('#slots').children[i];
+
+function decode(blob){return new Promise((ok,no)=>{const u=URL.createObjectURL(blob),im=new Image();im.onload=()=>{URL.revokeObjectURL(u);ok(im)};im.onerror=()=>{URL.revokeObjectURL(u);no()};im.src=u})}
+
+async function add(i,file){
+  const g=gen, label=slot(i).querySelector('.pick'), msg=slot(i).querySelector('.msg');
+  label.textContent='Working…';msg.textContent='';
+  try{
+    let img;
+    try{img=await decode(file)}catch{
+      if(!window.heic2any) await loadScript('https://cdn.jsdelivr.net/npm/heic2any@0.0.4/dist/heic2any.min.js');
+      img=await decode([await heic2any({blob:file,toType:'image/jpeg'})].flat()[0]);
+    }
+    if(g!==gen)return;
+    const k=Math.min(1,2400/Math.max(img.width,img.height)), c=document.createElement('canvas');
+    c.width=img.width*k;c.height=img.height*k;
+    c.getContext('2d').drawImage(img,0,0,c.width,c.height);
+    let found=null;
+    try{if(cvReady)found=detect(c,isCard(i)?.1:.4)}catch(e){}
+    const w=c.width,h=c.height;
+    let pts=found||[[0,0],[w,0],[w,h],[0,h]];
+    // cards photographed sideways: turn so the long side is on top
+    if(isCard(i)&&dist(pts[0],pts[1])<dist(pts[1],pts[2])) pts=[pts[3],pts[0],pts[1],pts[2]];
+    docs[i]={src:c,pts};
+    render(i);
+    if(!found) msg.textContent='Edges not found. Tap "Fix corners".';
+  }catch(e){
+    if(g!==gen)return;
+    docs[i]=null;label.textContent='Could not open this photo. Tap to try another.';
+    slot(i).querySelector('.row').hidden=true;
+  }
+}
+
+function detect(canvas,minShare){
+  const src=cv.imread(canvas),gray=new cv.Mat(),edge=new cv.Mat(),list=new cv.MatVector(),h=new cv.Mat(),k=cv.Mat.ones(5,5,cv.CV_8U);
+  cv.cvtColor(src,gray,cv.COLOR_RGBA2GRAY);
+  cv.GaussianBlur(gray,gray,new cv.Size(5,5),0);
+  cv.Canny(gray,edge,40,120);
+  cv.dilate(edge,edge,k);
+  cv.findContours(edge,list,h,cv.RETR_LIST,cv.CHAIN_APPROX_SIMPLE);
+  let best=null,area=canvas.width*canvas.height*minShare;
+  for(let i=0;i<list.size();i++){
+    const c=list.get(i),a=new cv.Mat();
+    cv.approxPolyDP(c,a,.02*cv.arcLength(c,true),true);
+    const s=Math.abs(cv.contourArea(a));
+    if(a.rows===4&&s>area&&cv.isContourConvex(a)){area=s;best=order([0,1,2,3].map(j=>[a.data32S[j*2],a.data32S[j*2+1]]))}
+    c.delete();a.delete();
+  }
+  [src,gray,edge,list,h,k].forEach(m=>m.delete());
+  return best;
+}
+// top-left, top-right, bottom-right, bottom-left
+function order(p){
+  const by=f=>[...p].sort((a,b)=>f(a)-f(b)), s=by(q=>q[0]+q[1]), d=by(q=>q[0]-q[1]);
+  return [s[0],d[3],s[3],d[0]];
+}
+const dist=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
+
+// perspective correction in plain JS, so manual corners work without OpenCV
+function warp(src,p,W,H){
+  const to=[[0,0],[W,0],[W,H],[0,H]], m=[];
+  to.forEach(([x,y],i)=>{const [u,v]=p[i];m.push([x,y,1,0,0,0,-u*x,-u*y,u],[0,0,0,x,y,1,-v*x,-v*y,v])});
+  for(let c=0;c<8;c++){
+    let r=c;for(let j=c+1;j<8;j++)if(Math.abs(m[j][c])>Math.abs(m[r][c]))r=j;
+    [m[c],m[r]]=[m[r],m[c]];
+    for(let j=0;j<8;j++)if(j!==c){const f=m[j][c]/m[c][c];for(let n=c;n<9;n++)m[j][n]-=f*m[c][n]}
+  }
+  const [a,b,c,d,e,f,g,h]=m.map((r,i)=>r[8]/r[i]);
+  const sw=src.width,sh=src.height,s=src.getContext('2d').getImageData(0,0,sw,sh).data;
+  const out=document.createElement('canvas');out.width=W;out.height=H;
+  const ctx=out.getContext('2d'),img=ctx.createImageData(W,H);
+  for(let y=0;y<H;y++)for(let x=0;x<W;x++){
+    const z=g*x+h*y+1;
+    const u=Math.max(0,Math.min(sw-1,Math.round((a*x+b*y+c)/z))), v=Math.max(0,Math.min(sh-1,Math.round((d*x+e*y+f)/z)));
+    const i=(y*W+x)*4,j=(v*sw+u)*4;
+    img.data[i]=s[j];img.data[i+1]=s[j+1];img.data[i+2]=s[j+2];img.data[i+3]=255;
+  }
+  ctx.putImageData(img,0,0);return out;
+}
+
+function render(i){
+  const d=docs[i],p=d.pts;
+  let W=1011,H=638;
+  if(!isCard(i)){
+    const w=(dist(p[0],p[1])+dist(p[3],p[2]))/2,h=(dist(p[0],p[3])+dist(p[1],p[2]))/2,k=Math.min(1,2200/Math.max(w,h));
+    W=Math.round(w*k);H=Math.round(h*k);
+  }
+  d.w=W;d.h=H;d.url=warp(d.src,p,W,H).toDataURL('image/jpeg',.92);
+  const label=slot(i).querySelector('.pick');
+  label.innerHTML=`<img alt="${NAMES[i]}" src="${d.url}">`;
+  slot(i).querySelector('.row').hidden=false;
+  slot(i).querySelector('.msg').textContent='';
+}
+
+const cvs=$('#editor canvas');
+function openEditor(i){
+  const d=docs[i];editing={i,pts:d.pts.map(q=>[...q])};
+  cvs.width=d.src.width;cvs.height=d.src.height;
+  $('#editor').hidden=false;paint();
+}
+function paint(){
+  const x=cvs.getContext('2d'),p=editing.pts,r=Math.max(cvs.width,cvs.height)/50;
+  x.drawImage(docs[editing.i].src,0,0);
+  x.strokeStyle='#ffb000';x.lineWidth=r/4;x.beginPath();p.forEach(q=>x.lineTo(...q));x.closePath();x.stroke();
+  p.forEach(q=>{x.beginPath();x.arc(...q,r,0,7);x.stroke()});
+}
+const at=e=>{const b=cvs.getBoundingClientRect();return [(e.clientX-b.left)*cvs.width/b.width,(e.clientY-b.top)*cvs.height/b.height]};
+cvs.onpointerdown=e=>{const q=at(e),ds=editing.pts.map(p=>dist(p,q));drag=ds.indexOf(Math.min(...ds));cvs.setPointerCapture(e.pointerId)};
+cvs.onpointermove=e=>{if(drag<0)return;const [x,y]=at(e);editing.pts[drag]=[Math.max(0,Math.min(cvs.width,x)),Math.max(0,Math.min(cvs.height,y))];paint()};
+cvs.onpointerup=cvs.onpointercancel=()=>drag=-1;
+$('#done').onclick=()=>{docs[editing.i].pts=editing.pts;$('#editor').hidden=true;render(editing.i)};
+
+// positions in mm: [page, x, y, width, height]
+function layout(){
+  const W=85.6,H=54,x=(210-2*W-8)/2;
+  const spots=[[0,x,15,W,H],[0,x+W+8,15,W,H],[0,x,15+H+8,W,H]];
+  const d=docs[3];
+  if(d){const k=Math.min(190/d.w,277/d.h);spots[3]=[1,(210-d.w*k)/2,10,d.w*k,d.h*k]}
+  return docs.map((doc,i)=>doc&&[doc.url,...spots[i]]).filter(Boolean);
+}
+function ready(){
+  const miss=NAMES.filter((n,i)=>!docs[i]);
+  if(miss.length===4){alert('Add the photos first.');return false}
+  return !miss.length||confirm('Missing: '+miss.join(', ')+'. Continue anyway?');
+}
+$('#pdfBtn').onclick=()=>{
+  if(!ready())return;
+  if(!window.jspdf)return alert('PDF tool did not load. Check the internet and reload.');
+  const pdf=new jspdf.jsPDF({unit:'mm',format:'a4'});
+  pdf.addPage();
+  layout().forEach(([url,page,x,y,w,h])=>{pdf.setPage(page+1);pdf.addImage(url,'JPEG',x,y,w,h)});
+  pdf.save('driver-papers.pdf');
+};
+$('#printBtn').onclick=async()=>{
+  if(!ready())return;
+  const sheets=[0,1].map(()=>Object.assign(document.createElement('div'),{className:'sheet'}));
+  const imgs=layout().map(([url,page,x,y,w,h])=>{
+    const im=new Image();im.src=url;
+    im.style.cssText=`left:${x}mm;top:${y}mm;width:${w}mm;height:${h}mm`;
+    sheets[page].append(im);return im;
+  });
+  $('#print').replaceChildren(...sheets);
+  await Promise.all(imgs.map(im=>im.decode().catch(()=>{})));
+  print();
+};
+$('#nextBtn').onclick=()=>{if(!docs.some(Boolean)||confirm('Clear all photos?'))location.reload()};
+</script>
+</body>
+</html>
