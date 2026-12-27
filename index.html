@@ -96,7 +96,7 @@ async function add(i,file){
       img=await decode([await heic2any({blob:file,toType:'image/jpeg'})].flat()[0]);
     }
     if(g!==gen)return;
-    const k=Math.min(1,2400/Math.max(img.width,img.height)), c=document.createElement('canvas');
+    const k=Math.min(1,2000/Math.max(img.width,img.height)), c=document.createElement('canvas');
     c.width=img.width*k;c.height=img.height*k;
     c.getContext('2d').drawImage(img,0,0,c.width,c.height);
     let found=null;
@@ -105,6 +105,7 @@ async function add(i,file){
     let pts=found||[[0,0],[w,0],[w,h],[0,h]];
     // cards photographed sideways: turn so the long side is on top
     if(isCard(i)&&dist(pts[0],pts[1])<dist(pts[1],pts[2])) pts=[pts[3],pts[0],pts[1],pts[2]];
+    if(docs[i])docs[i].src.width=0;
     docs[i]={src:c,pts};
     render(i);
     if(!found) msg.textContent='Edges not found. Tap "Fix corners".';
@@ -182,7 +183,8 @@ function render(i){
     const w=(dist(p[0],p[1])+dist(p[3],p[2]))/2,h=(dist(p[0],p[3])+dist(p[1],p[2]))/2,k=Math.min(1,2200/Math.max(w,h));
     W=Math.round(w*k);H=Math.round(h*k);
   }
-  d.w=W;d.h=H;d.url=warp(d.src,p,W,H).toDataURL('image/jpeg',.92);
+  d.w=W;d.h=H;const out=warp(d.src,p,W,H);
+  d.url=out.toDataURL('image/jpeg',.92);out.width=out.height=0;
   const label=slot(i).querySelector('.pick');
   label.innerHTML=`<img alt="${NAMES[i]}" src="${d.url}">`;
   slot(i).querySelector('.row').hidden=false;
@@ -243,16 +245,25 @@ function ready(){
   if(miss.length===NAMES.length){alert('Add the photos first.');return false}
   return !miss.length||confirm('Missing: '+miss.join(', ')+'. Continue anyway?');
 }
-$('#pdfBtn').onclick=()=>{
-  if(!ready())return;
-  if(!window.jspdf)return alert('PDF tool did not load. Check the internet and reload.');
+function makePdf(){
+  if(!window.jspdf){alert('PDF tool did not load. Check the internet and reload.');return null}
   const pdf=new jspdf.jsPDF({unit:'mm',format:'a4'});
   pdf.addPage();
   layout().forEach(([url,page,x,y,w,h])=>{pdf.setPage(page+1);pdf.addImage(url,'JPEG',x,y,w,h)});
-  pdf.save('driver-papers.pdf');
-};
+  return pdf;
+}
+$('#pdfBtn').onclick=()=>{if(ready())makePdf()?.save('driver-papers.pdf')};
 $('#printBtn').onclick=async()=>{
   if(!ready())return;
+  if(navigator.maxTouchPoints>1&&navigator.canShare){
+    const pdf=makePdf();if(!pdf)return;
+    const file=new File([pdf.output('blob')],'driver-papers.pdf',{type:'application/pdf'});
+    if(navigator.canShare({files:[file]})){
+      try{await navigator.share({files:[file]})}
+      catch(e){if(e.name!=='AbortError')pdf.save('driver-papers.pdf')}
+      return;
+    }
+  }
   const sheets=[0,1].map(()=>Object.assign(document.createElement('div'),{className:'sheet'}));
   const imgs=layout().map(([url,page,x,y,w,h])=>{
     const im=new Image();im.src=url;
